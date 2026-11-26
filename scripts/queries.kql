@@ -1,0 +1,63 @@
+// ==============================================================================
+// ENTERPRISE KQL (KUSTO QUERY LANGUAGE) DIAGNOSTIC LIBRARY
+// Project: azure-monitoring-disaster-recovery
+// Author: Firdous Warsi
+// ==============================================================================
+
+// ------------------------------------------------------------------------------
+// 1. VM CPU Spikes: Identify VMs with Average CPU Utilization > 80% over 15 mins
+// ------------------------------------------------------------------------------
+Perf
+| where TimeGenerated > ago(1h)
+| where ObjectName == "Processor" and CounterName == "% Processor Time" and InstanceName == "_Total"
+| summarize AvgCPU = avg(CounterValue) by Computer, bin(TimeGenerated, 15m)
+| where AvgCPU > 80
+| order by AvgCPU desc
+
+// ------------------------------------------------------------------------------
+// 2. VM Low Memory: Identify VMs with less than 10% available physical memory
+// ------------------------------------------------------------------------------
+Perf
+| where TimeGenerated > ago(1h)
+| where ObjectName == "Memory" and CounterName == "% Committed Bytes In Use"
+| summarize AvgMemoryUsage = avg(CounterValue) by Computer, bin(TimeGenerated, 5m)
+| where AvgMemoryUsage > 90
+| project TimeGenerated, Computer, MemoryUtilizationPercent = AvgMemoryUsage
+
+// ------------------------------------------------------------------------------
+// 3. Heartbeat Loss Detection: Identify VMs that have stopped sending heartbeats
+// ------------------------------------------------------------------------------
+Heartbeat
+| summarize LastHeartbeat = max(TimeGenerated) by Computer, ResourceType, OSType
+| where LastHeartbeat < ago(10m)
+| project Computer, LastHeartbeat, OfflineDurationMinutes = datetime_diff('minute', now(), LastHeartbeat)
+
+// ------------------------------------------------------------------------------
+// 4. Disk Space Exhaustion: Detect volumes with less than 15% free disk space
+// ------------------------------------------------------------------------------
+Perf
+| where TimeGenerated > ago(1h)
+| where ObjectName == "LogicalDisk" and CounterName == "% Free Space"
+| summarize MinFreeSpace = min(CounterValue) by Computer, InstanceName
+| where MinFreeSpace < 15
+| project Computer, DriveLetter = InstanceName, MinFreeSpacePercent = MinFreeSpace
+
+// ------------------------------------------------------------------------------
+// 5. Application Insights: Unhandled Server Exceptions Grouped by Problem ID
+// ------------------------------------------------------------------------------
+AppExceptions
+| where TimeGenerated > ago(24h)
+| summarize ExceptionCount = count() by ProblemId, OuterType, OperationName
+| order by ExceptionCount desc
+| take 10
+
+// ------------------------------------------------------------------------------
+// 6. Security & Audit: Failed SSH / Authentication Attempts
+// ------------------------------------------------------------------------------
+Syslog
+| where TimeGenerated > ago(24h)
+| where Facility == "auth" or Facility == "authpriv"
+| where SyslogMessage contains "Failed password" or SyslogMessage contains "authentication failure"
+| summarize FailedAttempts = count() by Computer, bin(TimeGenerated, 1h)
+| where FailedAttempts > 5
+| order by FailedAttempts desc

@@ -1,0 +1,14 @@
+project_name        = "fw-observability"
+environment         = "prod"
+primary_location    = "eastus"
+secondary_location  = "westus"
+alert_email         = "firdous.warsi.alerts@example.com"
+retention_in_days   = 30
+daily_quota_gb      = 5
+
+tags = {
+  Project     = "azure-monitoring-disaster-recovery"
+  Owner       = "Firdous Warsi"
+  Environment = "Production"
+  ManagedBy   = "Terraform"
+}

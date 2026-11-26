@@ -1,0 +1,125 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+      - scripts/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+
+variables:
+  - name: azureServiceConnection
+    value: 'sc-azure-monitoring-dr'
+  - name: terraformDir
+    value: '$(System.DefaultWorkingDirectory)/terraform'
+  - name: backendResourceGroup
+    value: 'rg-terraform-state'
+  - name: backendStorageAccount
+    value: 'sttfstateenterprise01'
+  - name: backendContainer
+    value: 'tfstate'
+  - name: backendKey
+    value: 'monitoring-dr.terraform.tfstate'
+
+stages:
+  - stage: Static_Analysis
+    displayName: 'Stage 1: Lint & Security Scanning'
+    jobs:
+      - job: Validate
+        displayName: 'Terraform Format & Checkov Security'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - script: |
+              terraform fmt -check -recursive
+            workingDirectory: $(terraformDir)
+            displayName: 'Check Terraform Format'
+
+          - script: |
+              pip install checkov
+              checkov -d $(terraformDir) --framework terraform --output junitxml --output-file-path $(System.DefaultWorkingDirectory)/checkov-report.xml || true
+            displayName: 'Execute Checkov IaC Security Scan'
+
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '**/checkov-report.xml'
+              testRunTitle: 'Checkov Security Scan'
+
+  - stage: Terraform_Plan
+    displayName: 'Stage 2: Terraform Plan (Primary & DR Regions)'
+    dependsOn: Static_Analysis
+    condition: succeeded()
+    jobs:
+      - job: Plan
+        displayName: 'Generate Plan Artifact'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Terraform Init & Plan'
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              workingDirectory: $(terraformDir)
+              inlineScript: |
+                set -e
+                terraform init \
+                  -backend-config="resource_group_name=$(backendResourceGroup)" \
+                  -backend-config="storage_account_name=$(backendStorageAccount)" \
+                  -backend-config="container_name=$(backendContainer)" \
+                  -backend-config="key=$(backendKey)"
+
+                terraform plan -out=tfplan -input=false
+
+          - publish: $(terraformDir)/tfplan
+            artifact: tfplan
+            displayName: 'Publish Execution Plan'
+
+  - stage: Terraform_Apply
+    displayName: 'Stage 3: Approval Gate & Deployment'
+    dependsOn: Terraform_Plan
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: ApplyMonitoringDR
+        displayName: 'Provision Monitoring & Disaster Recovery'
+        environment: 'production-monitoring-gate'
+        pool:
+          vmImage: 'ubuntu-latest'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - download: current
+                  artifact: tfplan
+                  displayName: 'Download Plan Artifact'
+
+                - task: AzureCLI@2
+                  displayName: 'Apply Terraform Plan'
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    workingDirectory: $(terraformDir)
+                    inlineScript: |
+                      set -e
+                      terraform init \
+                        -backend-config="resource_group_name=$(backendResourceGroup)" \
+                        -backend-config="storage_account_name=$(backendStorageAccount)" \
+                        -backend-config="container_name=$(backendContainer)" \
+                        -backend-config="key=$(backendKey)"
+
+                      cp $(Pipeline.Workspace)/tfplan/tfplan $(terraformDir)/tfplan
+                      terraform apply -input=false tfplan
